@@ -132,52 +132,6 @@ def plot_tsne(x, y, title="t-SNE", save_path=None):
     plt.show()
 
 
-def plot_claster_graph():
-    args_obj.seed = 26
-    args_obj.train_batch_size = 1024
-    args_obj.test_batch_size = 1024
-    _, _, loader = loadData(args_obj, LOAD_CONFIG_GDSC2)
-    model = getMyMolformer()
-    model.eval()
-    for i, batch in tqdm(enumerate(loader), total=len(loader), desc="Test_Loader", leave=False):
-        with torch.no_grad():
-            smiles = batch["smiles"]
-            morgan = batch["morgan"].to(device)
-            rdkit = batch["rdkit"].to(device)
-            gexpr = batch["gexpr"].to(device)
-            methylation = batch["methylation"].to(device)
-            mutation = batch["mutation"].to(device)
-            miRNA = batch["miRNA"].to(device)
-            copynumber = batch["copynumber"].to(device)
-            y = batch["y"].to(device)
-
-        with torch.no_grad():
-            outputs, x0, x1, x2 = model.forward_with_mid({
-                "smiles": smiles,
-                "morgan": morgan,
-                "rdkit": rdkit,
-                "gexpr": gexpr,
-                "methylation": methylation,
-                "mutation": mutation,
-                "miRNA": miRNA,
-                "copynumber": copynumber
-            })
-            mids = [x0, x1, x2]
-            titles = ["Initial feature distribution",
-                      "After feature extraction",
-                      "After fusion"
-                    ]
-
-            for m,t in zip(mids,titles):
-                plot_tsne(
-                    x = m,
-                    y = y.detach().cpu().numpy().flatten(),
-                    title = t
-                )
-
-# 绘制训练阶段图
-#plot_claster_graph()
-
 import pickle
 import torch
 import numpy as np
