@@ -38,21 +38,6 @@ LOAD_CONFIG_GDSC1 = {
     "SANGER_RESP":False
 }
 
-LOAD_CONFIG_SANGER = {
-    "Gene_expression_ori_file": False,
-    "Gene_expression_filter_file": True,
-    "Methylation_ori_file": False,
-    "Methylation_filter_file": True,
-    "Gene_mutation_ori_file": False,
-    "Gene_mutation_filter_file": True,
-    "MiRNA_file": True,
-    "Copy_number_file": False,
-    "GDSC1": False,
-    "GDSC2": False,
-    'NAN_GDSC2':False,
-    "SANGER_RESP":True
-}
-
 class ComboLoss(nn.Module):
     def __init__(self):
         super().__init__()
@@ -123,7 +108,6 @@ def drugbld_exp_init():
 
 
 def main(args, config, topic='outputs', ratio=1.0, start_val_epoch=100, is_ablation=False):
-    model_path = "model.pth"
     TRAIN_FROM_CHEKPOINT = False
     best_model_dict = None
     random.seed(args.seed)  # 设置Python随机种子
@@ -218,7 +202,6 @@ def main(args, config, topic='outputs', ratio=1.0, start_val_epoch=100, is_ablat
 
 
 def main_fold(args, fold, task):
-    model_path = "/home/liushujia/Graphormer-master/outputs/Prediction_final_nobn/model.pth"
     TRAIN_FROM_CHEKPOINT = False
     best_model_dict = None
     random.seed(args.seed)  # 设置Python随机种子
@@ -280,19 +263,13 @@ def main_fold(args, fold, task):
         IO.cprint(
             'Epoch #{:03d},Train_Loss:{:.4f},pcc{:.3f},scc{:.3f},rmse{:.3f}'.format(epoch, train_loss, pcc, scc, rmse))
 
-        if (epoch + 1) % 3 == 0:
+        if (epoch + 1) % 1 == 0:
             # do val
             test_loss, pcc, scc, rmse = test(val_loader, model, criterion, device)
             test_losses.append(test_loss)
             IO.cprint(
                 '[##VAL##]Epoch #{:03d},Test_Loss:{:.4f},pcc:{:.3f},scc:{:.3f},rmse:{:.3f}'.format(epoch, test_loss,
-                                                                                                   pcc, scc, rmse))
-
-            # do test
-            test_loss, pcc, scc, rmse = test(test_loader, model, criterion, device)
-            IO.cprint(
-                '[##TEST##]Epoch #{:03d},Test_Loss:{:.4f},pcc:{:.3f},scc:{:.3f},rmse:{:.3f}'.format(epoch, test_loss,
-                                                                                                   pcc, scc, rmse))
+                                                                                                   pcc, scc, rmse))                                                                                                   pcc, scc, rmse))
             # 早停机制
             if test_loss < best_loss:
                 best_model_dict = copy.deepcopy(model.state_dict())

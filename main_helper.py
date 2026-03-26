@@ -27,6 +27,147 @@ def get_valuation(y_true,y_pred):
     rmse = calculate_rmse(y_true,y_pred)
     return pcc,scc,rmse
 
+GDSC_CORE_LIST = [
+    "[CX3](=[OX1])[NX3H]",      
+    "c1ncncc1",                
+    "C(=O)NO",                 
+    "C=CC(=O)",                
+    "S(=O)(=O)N",              
+    "c1ccccc1",                
+    "C#N",
+    "F",
+    "Cl",
+    "Br",
+    "I",
+    "CF3"
+]
+
+smiles_to_tokens = {}
+
+def protect_core(smiles):
+    core_map = {}
+    protected = smiles
+
+    # 按长度排序
+    cores_sorted = sorted(GDSC_CORE_LIST, key=len, reverse=True)
+
+    for idx, core in enumerate(cores_sorted):
+        placeholder = f"@@CORE{idx}@@"
+
+        pattern = re.compile(re.escape(core), re.IGNORECASE)
+
+        matches = list(pattern.finditer(protected))
+        if matches:
+            protected = pattern.sub(placeholder, protected)
+            core_map[placeholder] = core
+
+    return protected, core_map
+
+
+def restore_core(smiles, core_map):
+    for placeholder, core in core_map.items():
+        smiles = smiles.replace(placeholder, core)
+    return smiles
+
+
+def tokenize_with_core(protected_smiles):
+    tokens = []
+    core_pattern = r'@@CORE\d+@@'
+
+    normal_token_pattern = re.compile(
+        r'\[[^\[\]]+\]'   
+        r'|Cl|Br'        
+        r'|.'          
+    )
+
+    last = 0
+    for match in re.finditer(core_pattern, protected_smiles):
+        start, end = match.span()
+
+        # -------- 普通字符部分（升级版）--------
+        normal_part = protected_smiles[last:start]
+        tokens.extend(normal_token_pattern.findall(normal_part))
+
+        # -------- 占位符整体 --------
+        tokens.append(protected_smiles[start:end])
+        last = end
+
+    # 处理最后剩余部分
+    normal_part = protected_smiles[last:]
+    tokens.extend(normal_token_pattern.findall(normal_part))
+
+    return tokens
+
+
+def augment_smiles(
+    smiles_list,
+    n_aug=1,
+    mask_prob=0.15,
+    delete_prob=0.15,
+    add_prob=0.15,
+    mode="fusion"
+):
+    aug_list = []
+
+    for smiles in smiles_list:
+        for _ in range(n_aug):
+            
+            if smiles in smiles_to_tokens:
+                tokens, core_map = smiles_to_tokens[smiles]
+            else:
+                protected, core_map = protect_core(smiles)
+                tokens = tokenize_with_core(protected)
+                smiles_to_tokens[smiles] = (tokens.copy(), core_map)
+
+            tokens = tokens.copy()
+            s_aug = ""
+
+            protected, core_map = protect_core(smiles)
+            tokens = tokenize_with_core(protected)
+            
+            s_aug = ""
+            if mode == "mask":
+                for i in range(len(tokens)):
+                    if tokens[i].startswith("@@CORE"):
+                        continue
+                    if random.random() < mask_prob:
+                        tokens[i] = "<mask>"
+                s_aug = "".join(tokens)
+
+            elif mode == "delete":
+                new_tokens = []
+                for t in tokens:
+                    if t.startswith("@@CORE"):
+                        new_tokens.append(t)
+                    else:
+                        if random.random() < (1-delete_prob):
+                            new_tokens.append(t)
+                s_aug = "".join(new_tokens)
+
+            elif mode == "add":
+                new_tokens = []
+                for t in tokens:
+                    new_tokens.append(t)
+                    if not t.startswith("@@CORE") and random.random() < add_prob:
+                        new_tokens.append("C")
+                s_aug = "".join(new_tokens)
+
+            elif mode == "fusion":
+                choice = random.choice(["mask", "delete", "add"])
+                s_aug = augment_smiles_v2(
+                    [smiles],
+                    n_aug=1,
+                    mode=choice,
+                    mask_prob=mask_prob,
+                    delete_prob=delete_prob,
+                    add_prob=add_prob
+                )[0]
+
+            final_smiles = restore_core(s_aug, core_map)
+            aug_list.append(final_smiles)
+
+    return aug_list
+
 def augment_smiles_rdkit(smiles_list):
     aug_list = []
     for smiles in smiles_list:
@@ -52,31 +193,6 @@ def augment_smiles_rdkit(smiles_list):
 
     return aug_list
 
-
-def augment_smiles(smiles_list, n_aug=1, mask_prob=0.1, delete_prob=0.1, mode="fusion"):
-    """
-    对 SMILES 列表做噪声增强（mask/delete/fusion）。
-    """
-    aug_list = []
-
-    for smiles in smiles_list:
-        for _ in range(n_aug):
-            s = list(smiles)
-            if mode == "mask":
-                for i in range(len(s)):
-                    if random.random() < mask_prob:
-                        s[i] = "[MASK]"
-                aug_list.append("".join(s))
-            elif mode == "delete":
-                s = [c for c in s if random.random() > delete_prob]
-                aug_list.append("".join(s))
-            elif mode == "fusion":
-                choice = random.choice(["mask", "delete"])
-                # 递归调用单个 SMILES 增强
-                s_aug = augment_smiles([smiles], n_aug=1, mode=choice, mask_prob=mask_prob, delete_prob=delete_prob)[0]
-                aug_list.append(s_aug)
-
-    return aug_list
 
 def soft_cross_entropy(pred, soft_targets):
     log_prob = torch.log_softmax(pred, dim=1)

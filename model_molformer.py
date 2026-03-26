@@ -42,25 +42,47 @@ class SelfAtt(nn.Module):
     def __init__(self, dim):
         super().__init__()
         self.r = 8
+        self.alpha = 0.5
         self.gamma = 0.5
+
         self.clf = nn.Sequential(
-            nn.Linear(dim, dim // self.r),
+            nn.Linear(2 * dim, (2 * dim) // self.r),
             nn.ReLU(),
-            nn.Linear(dim // self.r, dim)
+            nn.Linear((2 * dim) // self.r, 2 * dim)
         )
         self.clf.apply(self.xavier_init)
 
-    def forward(self, x):
+        self.transformer = nn.TransformerEncoderLayer(
+            d_model=dim,
+            nhead=2,
+            dim_feedforward= dim // 2,
+            activation='gelu',
+            norm_first=True,
+            dropout=0.3,
+            batch_first=True
+        )
+
+    def forward(self, drug, cell):
+        x_base = torch.cat([drug, cell], dim=1)
+
+        d_token = drug.unsqueeze(1)
+        c_token = cell.unsqueeze(1)
+        tokens = torch.cat([d_token, c_token], dim=1)
+
+        interacted = self.transformer(tokens)  # [B, 2, D]
+        interacted_flat = interacted.view(interacted.size(0), -1)
+
+        x = x_base + self.alpha * interacted_flat
         att = self.clf(x)
         att = torch.sigmoid(att)
-        return self.gamma * x * att + x
+        return self.gamma * x * att + x_base
 
     def xavier_init(self, m):
         if type(m) == nn.Linear:
             nn.init.xavier_normal_(m.weight)
             if m.bias is not None:
                 m.bias.data.fill_(0.0)
-
+                
 class GatedAttention(nn.Module):
     def __init__(self, input_dim, hidden_dim=64):
         super().__init__()
@@ -76,7 +98,6 @@ class GatedAttention(nn.Module):
         weights = self.softmax(scores)  # [B, M, 1]
         fused = torch.sum(weights * features, dim=1)  # [B, D]
         return fused, weights
-
 
 
 class OmicsEncoderLight(nn.Module):
@@ -139,58 +160,14 @@ class OmicsEncoderLight(nn.Module):
 
         features = torch.stack([miRNA, copynumber, gexpr], dim=1)
         fused, _ = self.gate(features)
-        fused = copynumber
         return fused
-
-
-class CLSAttentionFusion(nn.Module):
-    def __init__(self, dim, n_heads=4):
-        super().__init__()
-        self.cls_token = nn.Parameter(torch.randn(1, 1, dim))
-        self.attn = nn.MultiheadAttention(dim, n_heads, batch_first=True)
-        self.norm = nn.LayerNorm(dim)
-
-    def forward(self, features):  # [B, M, D]
-        B = features.size(0)
-        cls = self.cls_token.expand(B, -1, -1)  # [B, 1, D]
-        x = torch.cat([cls, features], dim=1)   # [B, 1+M, D]
-
-        out, _ = self.attn(x, x, x)
-        out = self.norm(out)
-
-        return out[:, 0]  # CLS 向量
-
-
-class HierarchicalAttentionFusion(nn.Module):
-    def __init__(self, dim, n_heads=4):
-        super().__init__()
-        self.intra_attn = nn.MultiheadAttention(dim, n_heads, batch_first=True)
-        self.inter_attn = nn.MultiheadAttention(dim, n_heads, batch_first=True)
-        self.norm = nn.LayerNorm(dim)
-
-    def forward(self, features):  
-        """
-        features: [B, M, T, D]
-        M = 模态数, T = 每个模态的 token 数
-        """
-        B, M, T, D = features.shape
-        x = features.view(B * M, T, D)
-
-        intra, _ = self.intra_attn(x, x, x)
-        intra = intra.mean(dim=1)            # [B*M, D]
-        intra = intra.view(B, M, D)          
-
-        inter, _ = self.inter_attn(intra, intra, intra)
-        fused = inter.mean(dim=1)
-
-        return self.norm(fused)
 
 
 class MolFormerCDR(nn.Module):
     def __init__(self, args, do_down_stream=False):
         super().__init__()
         # 加载 MoLFormer 模型 & tokenizer
-        molformer_dir = "/data0/liushujia/MoLFormer/"
+        molformer_dir = "../../MoLFormer/"
         self.finetune_layers = args.finetune_layers
         self.Tokenizer = AutoTokenizer.from_pretrained(molformer_dir, max_length=512, trust_remote_code=True)
         self.MolFormer = AutoModel.from_pretrained(molformer_dir, trust_remote_code=True)
@@ -239,7 +216,7 @@ class MolFormerCDR(nn.Module):
             nn.Linear(128, 1),
         )
 
-        self.att = SelfAtt(768)
+        self.att = SelfAtt(768 // 2)
 
         self.set_trainable_params()
 
@@ -270,12 +247,12 @@ class MolFormerCDR(nn.Module):
 
     def get_param_group(self):
         param_groups = []
-        lr = 1e-4
+        lr = 1.5e-4
         # 仅当 finetune_layers > 0 时才添加 MoLFormer 参数组
         if self.finetune_layers > 0:
             param_groups.append({
                 "params": self.MolFormer.encoder.layer[-self.finetune_layers:].parameters(),
-                "lr": 1e-4,
+                "lr": lr,
                 "name": "Molformer"
             })
 
@@ -314,29 +291,10 @@ class MolFormerCDR(nn.Module):
         cell_embedding = self.OmicsEncoder(data["gexpr"], data["methylation"], data["mutation"], data["miRNA"], data["copynumber"])
 
         fused = torch.cat([drug_embedding, fp_embedding, cell_embedding], dim=1)
-        fused = self.att(fused)
+        # fused = self.att(torch.cat([drug_embedding, fp_embedding], dim=1), cell_embedding)
         output = self.Predictor(fused)
         return output
 
-        # if self.train:
-        #     fused, y_a, y_b, lam = self.manifold_mixup(fused, data["label"])
-        #     output = self.Predictor(fused)
-        #     return output, y_a, y_b, lam
-        # else:
-        #     output = self.Predictor(fused)
-        #     return output
-
-
-        # if self.train:
-        #     fused_mix, y_mix = self.manifold_mixup(fused, data["label"])
-        #     output = self.Predictor(fused_mix)
-        #     return output, y_mix
-        # else:
-        #     output = self.Predictor(fused)
-        #     return output
-
-        # output = self.Predictor(self.att(torch.cat([drug_embedding, fp_embedding], dim=1), cell_embedding))
-        # return output
 
     def manifold_mixup(self, fused, y, alpha=0.2):
         lam = np.random.beta(alpha, alpha)
@@ -396,7 +354,7 @@ class MolFormerCDR(nn.Module):
 
         fused = torch.cat([drug_embedding, fp_embedding, cell_embedding], dim=1)
         x1 = fused
-        fused = self.att(fused)
+        fused = self.att(torch.cat([drug_embedding, fp_embedding], dim=1), cell_embedding)
         x2 = self.Predictor[:-1](fused)
         output = self.Predictor(fused)
         return output, x0, x1, x2

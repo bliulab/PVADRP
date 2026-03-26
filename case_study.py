@@ -55,17 +55,6 @@ def getMyMolformer(state_dict_path = "./zoo/model.pth"):
     model = model.to(device)
     return model
 
-def getAbliMolformer(state_dict_path = "/home/liushujia/BertCDR/ablation/gdsc2_base_finetune/model_6.pth"):
-    state_dict = torch.load(state_dict_path, map_location=device)
-    model = AblationMolFormerCDR(args_obj, do_down_stream=True)
-    model.load_state_dict(state_dict)
-    model = model.to(device)
-    return model
-
-def getOriMolformer(molformer_dir = "/data0/liushujia/MoLFormer/"):
-    model = AutoModel.from_pretrained(molformer_dir)
-    model = model.to(device)
-    return model
 
 def get_atom_tokens_and_indices(tokens):
     """提取对应真实原子的token及其在序列中的索引"""
